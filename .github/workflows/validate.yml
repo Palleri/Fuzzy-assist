@@ -1,10 +1,11 @@
 name: Validate
 
-# On every change, and every Monday against the newest Home Assistant release.
-# A failing Monday run opens one issue labelled "newest-home-assistant".
+# Once per pull request (not again on push or on main), and every Monday
+# against the newest Home Assistant release. A failing Monday run opens one
+# issue labelled "newest-home-assistant". Docs-only changes run nothing.
 on:
-  push:
   pull_request:
+    paths-ignore: ["**.md", "LICENSE"]
   schedule:
     - cron: "17 5 * * 1"
   workflow_dispatch:
@@ -12,6 +13,10 @@ on:
 permissions:
   contents: read
   issues: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   hassfest:
@@ -21,6 +26,9 @@ jobs:
       - uses: home-assistant/actions/hassfest@master
 
   hacs:
+    # Run by hand only: it checks the repository's description and topics,
+    # which are settings, not code, and fails until they are set.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: hacs/action@main
