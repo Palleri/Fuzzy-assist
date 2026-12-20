@@ -1,0 +1,66 @@
+name: Validate
+
+# On every change, and every Monday against the newest Home Assistant release.
+# A failing Monday run opens one issue labelled "newest-home-assistant".
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  hassfest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: home-assistant/actions/hassfest@master
+
+  hacs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: hacs/action@main
+        with:
+          category: integration
+          # Only integrations in Home Assistant's brands repository have a logo there.
+          ignore: brands
+
+  pinned:
+    # The release in pyproject.toml / uv.lock
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen --python 3.14
+      - run: PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 uv run pytest -q -p asyncio
+
+  newest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Newest Home Assistant and its conversation requirements
+        run: |
+          uv venv --python 3.14
+          uv pip install homeassistant pytest pytest-asyncio
+          reqs=$(.venv/bin/python -c "import json, pathlib, homeassistant; print(' '.join(json.loads((pathlib.Path(homeassistant.__file__).parent / 'components/conversation/manifest.json').read_text())['requirements']))")
+          uv pip install $reqs
+          .venv/bin/python -c "from homeassistant.const import __version__; print('Home Assistant', __version__)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Tests
+        run: PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q -p asyncio
+      - name: Open an issue when the Monday run fails
+        if: failure() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh label create newest-home-assistant --color d73a4a --force
+          if [ -z "$(gh issue list --label newest-home-assistant --state open --json number --jq '.[].number')" ]; then
+            gh issue create --label newest-home-assistant \
+              --title "Tests fail on the newest Home Assistant" \
+              --body "The Monday check failed: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          fi

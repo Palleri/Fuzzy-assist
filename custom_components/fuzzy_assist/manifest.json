@@ -1,0 +1,14 @@
+{
+  "domain": "fuzzy_assist",
+  "name": "Fuzzy Assist",
+  "codeowners": ["@Palleri"],
+  "config_flow": true,
+  "dependencies": ["llm"],
+  "documentation": "https://github.com/Palleri/Fuzzy-assist",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/Palleri/Fuzzy-assist/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "1.0.0"
+}

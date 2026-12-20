@@ -1,0 +1,125 @@
+"""The API inside a real Home Assistant, with a made-up home."""
+
+import pytest
+
+from homeassistant.components.homeassistant.exposed_entities import async_expose_entity
+from homeassistant.core import Context, HomeAssistant
+from homeassistant.helpers import area_registry as ar, entity_registry as er, intent, llm
+from homeassistant.setup import async_setup_component
+
+from custom_components.fuzzy_assist.const import API_ID, DOMAIN, RESULT_KEY
+
+LAMPS = {
+    # entity_id: (name, aliases, area)
+    "light.living_room": ("Living room lamp", ["Big lamp"], "Living room"),
+    "light.hall": ("Hall lamp", [], "Hallway"),
+    "light.stairs": ("Stairs light", ["Stairs"], "Hallway"),
+    "light.bedroom": ("Bedside lamp", [], "Bedroom"),
+    "light.sovrum": ("Sänglampa", [], "Sovrum"),
+}
+
+
+@pytest.fixture
+async def home(hass: HomeAssistant, light_calls):
+    """The lamps and rooms, exposed to Assist, and the integration added."""
+    for domain in ("homeassistant", "intent", "llm"):
+        assert await async_setup_component(hass, domain, {})
+    areas = ar.async_get(hass)
+    entities = er.async_get(hass)
+    for entity_id, (name, aliases, area_name) in LAMPS.items():
+        area = areas.async_get_area_by_name(area_name) or areas.async_create(area_name)
+        entry = entities.async_get_or_create(
+            "light", "test", entity_id, suggested_object_id=entity_id.split(".")[1]
+        )
+        entities.async_update_entity(
+            entry.entity_id, name=name, aliases=[er.COMPUTED_NAME, *aliases], area_id=area.id
+        )
+        hass.states.async_set(entry.entity_id, "off", {"friendly_name": name})
+        async_expose_entity(hass, "conversation", entry.entity_id, True)
+
+    # Added from the UI: Settings → Add integration → Submit
+    flow = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    result = await hass.config_entries.flow.async_configure(flow["flow_id"], {})
+    assert result["type"] == "create_entry"
+    await hass.async_block_till_done()
+    return light_calls
+
+
+def context(language: str = "en") -> llm.LLMContext:
+    return llm.LLMContext(
+        platform="test",
+        context=Context(),
+        language=language,
+        assistant="conversation",
+        device_id=None,
+    )
+
+
+def turned_on(calls) -> list[str]:
+    return sorted(entity_id for call in calls for entity_id in call.data["entity_id"])
+
+
+async def turn_on(hass: HomeAssistant, api_id: str, language: str = "en", **args):
+    api = await llm.async_get_api(hass, api_id, context(language))
+    return await api.async_call_tool(llm.ToolInput("intent__HassTurnOn", args))
+
+
+async def test_same_tools_and_prompt_as_assist(hass: HomeAssistant, home):
+    assist = await llm.async_get_api(hass, llm.LLM_API_ASSIST, context())
+    ours = await llm.async_get_api(hass, API_ID, context())
+    assert [t.name for t in ours.tools] == [t.name for t in assist.tools]
+    assert ours.api_prompt == assist.api_prompt
+    assert [t.parameters.schema for t in ours.tools] == [t.parameters.schema for t in assist.tools]
+
+
+async def test_name_without_space(hass: HomeAssistant, home):
+    with pytest.raises(intent.MatchFailedError):
+        await turn_on(hass, llm.LLM_API_ASSIST, name="Livingroom lamp", domain=["light"])
+    assert home == []
+
+    result = await turn_on(hass, API_ID, name="Livingroom lamp", domain=["light"])
+    assert turned_on(home) == ["light.living_room"]
+    assert result.data[RESULT_KEY] == {
+        "name": {"from": "Livingroom lamp", "to": "Living room lamp", "as": "name"}
+    }
+
+
+async def test_swedish_room_with_ending(hass: HomeAssistant, home):
+    # "tänd i sovrummet": the area is "Sovrum"
+    with pytest.raises(intent.MatchFailedError):
+        await turn_on(hass, llm.LLM_API_ASSIST, "sv", area="Sovrummet", domain=["light"])
+
+    await turn_on(hass, API_ID, "sv", area="Sovrummet", domain=["light"])
+    assert turned_on(home) == ["light.sovrum"]
+
+
+async def test_plural_area(hass: HomeAssistant, home):
+    await turn_on(hass, API_ID, area="Bedrooms", domain=["light"])
+    assert turned_on(home) == ["light.bedroom"]
+
+
+async def test_room_sent_as_device_name(hass: HomeAssistant, home):
+    await turn_on(hass, API_ID, name="Hallway", domain=["light"])
+    assert turned_on(home) == ["light.hall", "light.stairs"]
+
+
+async def test_exact_name_untouched(hass: HomeAssistant, home):
+    result = await turn_on(hass, API_ID, name="Stairs", domain=["light"])
+    assert turned_on(home) == ["light.stairs"]
+    assert RESULT_KEY not in result.data
+
+
+async def test_unclear_name_gives_home_assistants_error(hass: HomeAssistant, home):
+    with pytest.raises(intent.MatchFailedError):
+        await turn_on(hass, API_ID, name="lamp", domain=["light"])
+    assert home == []
+
+
+async def test_broken_name_check_runs_tool_unchanged(hass: HomeAssistant, home, monkeypatch):
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("changed in a Home Assistant update")
+
+    monkeypatch.setattr("custom_components.fuzzy_assist.fix_names", boom)
+    result = await turn_on(hass, API_ID, name="Stairs", domain=["light"])
+    assert turned_on(home) == ["light.stairs"]
+    assert RESULT_KEY not in result.data
