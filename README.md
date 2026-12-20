@@ -60,37 +60,41 @@ rest), Fuzzy Assist checks the `name`, `area` and `floor` it sent:
 1. A name Home Assistant knows is left alone.
 2. A name that is only **spelled** differently is corrected: the same letters
    ignoring spaces, hyphens and case (`Livingroom lamp` → `Living room lamp`),
-   or the same word without an ending of the agent's language (`Bedrooms` →
-   `Bedroom`, `Sovrummet` → `Sovrum`). If it fits more than one thing,
-   nothing is changed. A room sent as a device name ("turn on the bedroom") is
-   used as the room, and the other way round.
-3. **Nothing else is guessed.** When Home Assistant still finds nothing,
-   nothing is done and the tool answers the AI with the names it can use:
-   the devices in the room it named (or all exposed devices of that kind), or
-   the rooms or floors when those were wrong. The AI picks the one the user
-   meant and calls again, or says it was not found. Understanding what the
-   user meant is the AI's job; Fuzzy Assist has no rules about names, so
-   there is nothing to tune when you add devices.
+   or the same word with another ending (`Bedrooms` → `Bedroom`,
+   `Sovrummet` → `Sovrum`). If it fits more than one thing, nothing is
+   changed.
+3. An argument in the **wrong place** is moved to the right one:
+   - a room sent as a device name ("turn on the bedroom") is used as the
+     room, and the other way round;
+   - a kind of device sent as a device class (`device_class: light`) is used
+     as the domain, where it belongs;
+   - a device's name sent with another domain (`Candle`, `light`, when the
+     candle is a switch) gets the device's own domain.
+4. **Nothing else is guessed.** When Home Assistant still finds nothing,
+   nothing is done and the tool answers the AI with what it can use: the
+   devices in the room it named (or all exposed devices), closest name first,
+   each with its room, at most 15; or the rooms or floors when those were
+   wrong; or, for an argument the tool does not take, which one and the
+   values it takes. The AI picks the one the user meant and calls again, or
+   says it was not found. Understanding what the user meant is the AI's job;
+   Fuzzy Assist has no rules about names, so there is nothing to tune when
+   you add devices.
 
-When a name was corrected, the tool result says so (`names_corrected`, with
-`from` and `to`), so you can see it in the conversation's debug view. After
-a miss, the result has `names_you_can_use` (or `areas_you_can_use`,
-`floors_you_can_use`). Scripts, live context and every other tool are
-passed through untouched.
+When something was corrected, the tool result says so (`names_corrected`,
+with `from`, `to` and `as`), so you can see it in the conversation's debug
+view. After a miss, the result has `names_you_can_use` (or
+`areas_you_can_use`, `floors_you_can_use`, `arguments_to_fix`). Scripts, live
+context and every other tool are passed through untouched.
 
 ### Languages
 
-Spaces, hyphens, case and the list of names after a miss work in every language.
-Word endings are known for:
-
-| Language | Endings tried without |
-|---|---|
-| English | plural `-s`, `-es` |
-| Swedish | definite and plural forms, such as `-en`, `-et`, `-n`, `-na`, `-arna` |
-
-Your language is missing? Add its endings to `ENDINGS` in
-[`matching.py`](custom_components/fuzzy_assist/matching.py) with a test in
-[`tests/test_matching.py`](tests/test_matching.py), and open a pull request.
+Every rule works the same in every language: there are no word lists. Two
+names are the same word when they start the same and only the end differs a
+little: one of them ends at most one letter later, the other at most four
+letters, never longer than the part they share, and never with a digit.
+So `Sovrummet` → `Sovrum`, `Fönsterlamporna` → `Fönsterlampa`,
+`Wohnzimmerlampen` → `Wohnzimmerlampe`, but `Bed` is not `Bedroom`,
+`Hallway` is not `Hall lamp` and `Lamp 1` is not `Lamp 2`.
 
 ## Home Assistant updates
 
@@ -101,7 +105,7 @@ Your language is missing? Add its endings to `ENDINGS` in
 - The tests run every Monday against the newest Home Assistant release; a
   failure opens an issue in this repository.
 
-Tested with Home Assistant 2026.12.2.
+Tested with Home Assistant 2026.12.2 and 2026.12.3.
 
 ## Development
 

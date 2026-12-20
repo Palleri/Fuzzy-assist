@@ -7,7 +7,7 @@ from homeassistant.core import Context, HomeAssistant
 from homeassistant.helpers import area_registry as ar, entity_registry as er, intent, llm
 from homeassistant.setup import async_setup_component
 
-from custom_components.fuzzy_assist.const import API_ID, DOMAIN, RESULT_KEY
+from custom_components.fuzzy_assist.const import API_ID, DOMAIN, MAX_NAMES, RESULT_KEY
 
 LAMPS = {
     # entity_id: (name, aliases, area)
@@ -110,14 +110,15 @@ async def test_missing_lamp_gives_the_names_in_that_room(hass: HomeAssistant, ho
     assert result.error is True
     assert result.data["success"] is False
     assert result.data["nothing_was_done"] is True
-    assert result.data["names_you_can_use"] == ["Hall lamp", "Stairs light / Stairs"]
+    assert result.data["names_you_can_use"] == ["Hall lamp (Hallway)", "Stairs light / Stairs (Hallway)"]
 
 
 async def test_name_inside_a_longer_one_is_not_guessed(hass: HomeAssistant, home):
     # "Hall" is part of "Hall lamp", but it could mean anything: the AI chooses
     result = await turn_on(hass, API_ID, name="Bedside lamp in the bedroom", domain=["light"])
     assert home == []
-    assert "Bedside lamp" in result.data["names_you_can_use"]
+    # every lamp, the closest name first, each with its room
+    assert result.data["names_you_can_use"][0] == "Bedside lamp (Bedroom)"
     assert len(result.data["names_you_can_use"]) == len(LAMPS)
 
 
@@ -157,3 +158,91 @@ async def test_broken_name_check_runs_tool_unchanged(hass: HomeAssistant, home, 
     result = await turn_on(hass, API_ID, name="Stairs", domain=["light"])
     assert turned_on(home) == ["light.stairs"]
     assert RESULT_KEY not in result.data
+
+
+def add_switch(hass: HomeAssistant, name: str, area_name: str) -> str:
+    """An exposed switch, recording switch.turn_on calls."""
+    areas = ar.async_get(hass)
+    area = areas.async_get_area_by_name(area_name) or areas.async_create(area_name)
+    entities = er.async_get(hass)
+    entry = entities.async_get_or_create("switch", "test", name, suggested_object_id="candle")
+    entities.async_update_entity(
+        entry.entity_id, name=name, aliases=[er.COMPUTED_NAME], area_id=area.id
+    )
+    hass.states.async_set(entry.entity_id, "off", {"friendly_name": name})
+    async_expose_entity(hass, "conversation", entry.entity_id, True)
+    return entry.entity_id
+
+
+async def test_domain_sent_as_device_class(hass: HomeAssistant, home):
+    # 2026-12-20 15:02, "Tänd sovrummet": the AI sent device_class ["light"]
+    with pytest.raises(intent.InvalidSlotInfo):
+        await turn_on(hass, llm.LLM_API_ASSIST, "sv", area="Sovrum", device_class=["light"])
+    assert home == []
+
+    result = await turn_on(hass, API_ID, "sv", area="Sovrum", device_class=["light"])
+    assert turned_on(home) == ["light.sovrum"]
+    assert result.data[RESULT_KEY] == {
+        "device_class": {"from": ["light"], "to": ["light"], "as": "domain"}
+    }
+
+
+async def test_domain_sent_as_device_class_with_a_room_ending(hass: HomeAssistant, home):
+    await turn_on(hass, API_ID, "sv", area="Sovrummet", device_class="light")
+    assert turned_on(home) == ["light.sovrum"]
+
+
+async def test_real_device_class_is_kept(hass: HomeAssistant, home):
+    # "outlet" is a device class the tool takes: left as it is
+    result = await turn_on(hass, API_ID, area="Hallway", device_class=["outlet"])
+    assert home == []
+    assert result.error is True
+    assert RESULT_KEY not in result.data
+
+
+async def test_wrong_value_gives_the_values_to_use(hass: HomeAssistant, home):
+    # neither a device class nor a domain here: nothing is moved, the AI is told why
+    result = await turn_on(hass, API_ID, area="Hallway", device_class=["lamp"])
+    assert home == []
+    assert result.error is True
+    assert result.data["nothing_was_done"] is True
+    assert "device_class" in result.data["arguments_to_fix"]
+    assert "outlet" in result.data["arguments_to_fix"]["device_class"]
+
+
+async def test_name_of_another_domain(hass: HomeAssistant, home):
+    # the AI sent domain light for a switch: the name is right, the domain is not
+    switch = add_switch(hass, "Candle", "Living room")
+    switch_calls = []
+
+    async def record(call):
+        switch_calls.append(call)
+
+    hass.services.async_register("switch", "turn_on", record)
+    with pytest.raises(intent.MatchFailedError):
+        await turn_on(hass, llm.LLM_API_ASSIST, name="Candle", domain=["light"])
+
+    result = await turn_on(hass, API_ID, name="Candles", domain=["light"])
+    assert [e for c in switch_calls for e in c.data["entity_id"]] == [switch]
+    assert result.data[RESULT_KEY]["domain"] == {"from": ["light"], "to": ["switch"], "as": "domain"}
+
+
+async def test_list_has_every_kind_in_the_room(hass: HomeAssistant, home):
+    # nothing of the kind the AI named is in the room: list what is there
+    add_switch(hass, "Candle", "Garage")
+    result = await turn_on(hass, API_ID, name="Lamp", area="Garage", domain=["light"])
+    assert home == []
+    assert result.data["names_you_can_use"] == ["Candle (Garage)"]
+
+
+async def test_list_is_short(hass: HomeAssistant, home):
+    entities = er.async_get(hass)
+    for n in range(30):
+        entry = entities.async_get_or_create("light", "test", f"extra{n}")
+        entities.async_update_entity(entry.entity_id, name=f"Extra {n}", aliases=[er.COMPUTED_NAME])
+        hass.states.async_set(entry.entity_id, "off", {"friendly_name": f"Extra {n}"})
+        async_expose_entity(hass, "conversation", entry.entity_id, True)
+    result = await turn_on(hass, API_ID, name="Bedside light", domain=["light"])
+    names = result.data["names_you_can_use"]
+    assert len(names) == MAX_NAMES
+    assert names[0] == "Bedside lamp (Bedroom)"
