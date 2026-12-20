@@ -103,6 +103,18 @@ async def test_room_sent_as_device_name(hass: HomeAssistant, home):
     assert turned_on(home) == ["light.hall", "light.stairs"]
 
 
+async def test_missing_lamp_in_a_room_stays_not_found(hass: HomeAssistant, home):
+    # "turn on the ceiling lamp in the bedroom": there is no ceiling lamp
+    with pytest.raises(intent.MatchFailedError):
+        await turn_on(hass, API_ID, name="Ceiling lamp in the bedroom", domain=["light"])
+    assert home == []
+
+
+async def test_room_word_then_device_word(hass: HomeAssistant, home):
+    await turn_on(hass, API_ID, name="Bedside lamps", domain=["light"])
+    assert turned_on(home) == ["light.bedroom"]
+
+
 async def test_exact_name_untouched(hass: HomeAssistant, home):
     result = await turn_on(hass, API_ID, name="Stairs", domain=["light"])
     assert turned_on(home) == ["light.stairs"]

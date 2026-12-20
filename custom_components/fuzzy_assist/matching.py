@@ -69,7 +69,8 @@ def closest(query: str, targets: Sequence[Target], language: str | None) -> str 
     """Return the one name the query most likely means, or None.
 
     Tries, in order: the same letters without spaces and punctuation, the same
-    word without its ending, then one name containing the other. The first
+    word without its ending, then the query inside a name or a name at the
+    start of the query. The first
     test that points at exactly one target wins; one that points at several
     gives None, so an unclear name is never guessed.
     """
@@ -85,10 +86,15 @@ def closest(query: str, targets: Sequence[Target], language: str | None) -> str 
         return bool(stems(name, language) & query_stems)
 
     def partial(name: str) -> bool:
+        # The query is part of a name ("porch" -> "Porch light"), or a name
+        # starts the query ("sovrumslampan" -> "Sovrum", "bedroom lamp" ->
+        # "Bedroom"). A name found later in the query is not enough:
+        # "taklampan i vardagsrummet" names a lamp that doesn't exist, not
+        # the lamp called "Vardagsrummet".
         name_squashed = squash(name)
         shorter = min(len(name_squashed), len(query_squashed))
         return shorter >= _MIN_PARTIAL and (
-            query_squashed in name_squashed or name_squashed in query_squashed
+            query_squashed in name_squashed or query_squashed.startswith(name_squashed)
         )
 
     for test in (same_letters, same_word, partial):

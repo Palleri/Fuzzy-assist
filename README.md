@@ -15,8 +15,10 @@ so the command fails:
 | `Vardagsrumslampan` | `Vardagsrums lampan` | ✘ not found | ✔ |
 | `Sovrummet` | `Sovrum` | ✘ not found | ✔ |
 
-Fuzzy Assist fixes the name before Home Assistant looks it up. Nothing else
-changes: no aliases to add, no prompt to tune.
+Fuzzy Assist fixes the name before Home Assistant looks it up. It has no list
+of devices or phrases: it reads your exposed devices, areas and floors on every
+call, so whatever you add or rename works at once. Nothing else changes: no
+aliases to add, no prompt to tune.
 
 ## Install
 
@@ -59,7 +61,10 @@ rest), Fuzzy Assist checks the `name`, `area` and `floor` it sent:
    - the same letters, ignoring spaces, hyphens and case (`Livingroom lamp`);
    - the same word without an ending of the agent's language (`Bedrooms`,
      `Sovrummet`);
-   - one name inside the other (`Porch` → `Porch light`).
+   - what the AI sent is part of a name (`Porch` → `Porch light`), or a
+     name starts what it sent (`Bedroom lamp` → `Bedroom`). A name later in
+     what it sent doesn't count: "Ceiling lamp in the bedroom" stays not
+     found when there is no ceiling lamp.
 3. If the AI sent a room as a device name ("turn on the bedroom"), it is used
    as the room, and the other way round.
 4. **A name that fits more than one thing is never guessed.** Home Assistant's
