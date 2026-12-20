@@ -40,7 +40,10 @@ AREAS_SV = [
         ("kitchen spot", "Kitchen spots"),
         ("porch", "Porch light"),
         ("Hallway", "Hallway ceiling"),
+        ("desk lamp light", "Desk lamp"),
         ("ceiling fan", None),
+        # a name later in the query is not the device: no "Big lamp" here
+        ("small big lamp", None),
     ],
 )
 def test_english_devices(said, expected):
@@ -69,6 +72,7 @@ def test_english_areas(said, expected):
         ("trapplampa", "Trapplampan"),
         ("Fönsterlampan", "Fönsterlampa"),
         ("Golvlampan", None),
+        ("Taklampan", "Taklampa"),
     ],
 )
 def test_swedish_devices(said, expected):
@@ -87,6 +91,19 @@ def test_swedish_devices(said, expected):
 )
 def test_swedish_areas(said, expected):
     assert closest(said, AREAS_SV, "sv") == expected
+
+
+def test_room_name_later_in_the_query_is_not_a_device():
+    # a lamp that doesn't exist, in a room whose name is also a lamp's name,
+    # must stay "not found"
+    lights = [
+        ("light.vardagsrummet", ["Vardagsrummet"]),
+        ("light.sovrum", ["Sovrum"]),
+        ("light.hall", ["Hall lampan"]),
+    ]
+    assert closest("Taklampan i vardagsrummet", lights, "sv") is None
+    assert closest("Sovrumslampan", lights, "sv") == "Sovrum"
+    assert closest("Vardagsrummets lampa", lights, "sv") == "Vardagsrummet"
 
 
 def test_unclear_name_is_never_guessed():
