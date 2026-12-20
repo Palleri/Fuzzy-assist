@@ -1,0 +1,13 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Fuzzy Assist",
+        "description": "Adds the LLM API \"Assist (fuzzy names)\". Select it on your conversation agent instead of \"Assist\"."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Fuzzy Assist is already added."
+    }
+  }
+}

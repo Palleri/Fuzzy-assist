@@ -1,0 +1,27 @@
+# Tests only; Home Assistant loads custom_components/fuzzy_assist by itself.
+[project]
+name = "fuzzy-assist-tests"
+version = "1.0.0"
+requires-python = ">=3.14.2"
+dependencies = []
+
+[dependency-groups]
+# The Home Assistant release the tests are pinned to; the weekly check also runs the newest one.
+dev = [
+    "homeassistant==2026.12.2",
+    # What Home Assistant installs for its conversation integration
+    # (homeassistant/components/conversation/manifest.json).
+    "gazetteer-matcher==1.1.0",
+    "hassil==3.13.1",
+    "home-assistant-intents==2026.12.1",
+    "pytest",
+    "pytest-asyncio",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
