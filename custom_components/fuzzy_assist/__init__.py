@@ -2,8 +2,10 @@
 
 An LLM API with the same tools and prompt as Home Assistant's own Assist API.
 Before a device control tool runs, a name, area or floor the model sent that
-Home Assistant would not find is replaced by the closest one it knows
-("Livingroom lamp" -> "Living room lamp", "Sovrummet" -> "Sovrum").
+Home Assistant would not find is replaced when it is only spelled differently
+("Livingroom lamp" -> "Living room lamp", "Sovrummet" -> "Sovrum"). Nothing
+else is guessed: when Home Assistant still finds nothing, the tool answers
+with the names the AI can use, so the AI picks one and calls again.
 
 It only touches documented LLM helpers. If anything in it fails, the tool
 runs with the model's own arguments, exactly as with plain Assist.
@@ -19,14 +21,15 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import (
     area_registry as ar,
+    device_registry as dr,
     entity_registry as er,
     floor_registry as fr,
     intent,
     llm,
 )
 
-from .const import API_ID, API_NAME, RESULT_KEY
-from .matching import Target, closest, is_exact
+from .const import API_ID, API_NAME, MAX_NAMES, RESULT_KEY
+from .matching import Target, closest, is_exact, normalize
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -93,16 +96,27 @@ class FuzzyTool(llm.Tool):
         except Exception:
             _LOGGER.exception("Name check failed; running %s unchanged", self.name)
 
-        result = await self.tool.async_call(
-            hass,
-            llm.ToolInput(
-                tool_name=tool_input.tool_name,
-                tool_args=args,
-                id=tool_input.id,
-                external=tool_input.external,
-            ),
-            llm_context,
-        )
+        try:
+            result = await self.tool.async_call(
+                hass,
+                llm.ToolInput(
+                    tool_name=tool_input.tool_name,
+                    tool_args=args,
+                    id=tool_input.id,
+                    external=tool_input.external,
+                ),
+                llm_context,
+            )
+        except intent.MatchFailedError as err:
+            try:
+                answer = not_found(hass, args, llm_context, err)
+                if result_type := getattr(llm, "ToolResult", None):
+                    # marked as an error, as Home Assistant marks its own
+                    return result_type(data=answer, error=True)
+                return answer
+            except Exception:
+                _LOGGER.exception("Could not list names; returning Home Assistant's error")
+            raise
 
         if corrections:
             _LOGGER.info("%s: names corrected %s", self.name, corrections)
@@ -205,3 +219,52 @@ def _floor_targets(hass: HomeAssistant) -> list[Target]:
         (floor.floor_id, [floor.name, *(a for a in floor.aliases if isinstance(a, str))])
         for floor in fr.async_get(hass).async_list_floors()
     ]
+
+
+def not_found(
+    hass: HomeAssistant, args: dict[str, Any], llm_context: llm.LLMContext, err: intent.MatchFailedError
+) -> dict[str, Any]:
+    """Home Assistant's error, with the names that exist, for the AI to retry with."""
+    answer: dict[str, Any] = {
+        "success": False,
+        "error": "MatchFailedError",
+        "error_text": str(err) or "No match",
+        "nothing_was_done": True,
+    }
+    areas = _area_targets(hass)
+    area = args.get("area")
+    floor = args.get("floor")
+    if isinstance(floor, str) and floor.strip() and not is_exact(floor, floors := _floor_targets(hass)):
+        answer["floors_you_can_use"] = [names[0] for _, names in floors if names]
+    elif isinstance(area, str) and area.strip() and not is_exact(area, areas):
+        answer["areas_you_can_use"] = [names[0] for _, names in areas if names]
+    else:
+        entities = _entity_targets(hass, args.get("domain"), llm_context.assistant)
+        if isinstance(area, str) and area.strip():
+            area_ids = {
+                area_id
+                for area_id, names in areas
+                if any(normalize(n) == normalize(area) for n in names)
+            }
+            # the devices in the room the AI named; all of them if it has none
+            entities = [t for t in entities if _entity_area(hass, t[0]) in area_ids] or entities
+        answer["names_you_can_use"] = [
+            " / ".join(dict.fromkeys(names)) for _, names in entities[:MAX_NAMES] if names
+        ]
+    answer["next_step"] = (
+        "Nothing was done. If one of these is what the user meant, call the tool "
+        "again now with that exact name. If none fits, tell the user it was not found."
+    )
+    return answer
+
+
+def _entity_area(hass: HomeAssistant, entity_id: str) -> str | None:
+    """The entity's area, or its device's."""
+    entry = er.async_get(hass).async_get(entity_id)
+    if entry is None:
+        return None
+    if entry.area_id:
+        return entry.area_id
+    if entry.device_id and (device := dr.async_get(hass).async_get(entry.device_id)):
+        return device.area_id
+    return None

@@ -103,11 +103,22 @@ async def test_room_sent_as_device_name(hass: HomeAssistant, home):
     assert turned_on(home) == ["light.hall", "light.stairs"]
 
 
-async def test_missing_lamp_in_a_room_stays_not_found(hass: HomeAssistant, home):
-    # "turn on the ceiling lamp in the bedroom": there is no ceiling lamp
-    with pytest.raises(intent.MatchFailedError):
-        await turn_on(hass, API_ID, name="Ceiling lamp in the bedroom", domain=["light"])
+async def test_missing_lamp_gives_the_names_in_that_room(hass: HomeAssistant, home):
+    # "turn on the ceiling lamp in the hallway": there is no ceiling lamp
+    result = await turn_on(hass, API_ID, name="Ceiling lamp", area="Hallway", domain=["light"])
     assert home == []
+    assert result.error is True
+    assert result.data["success"] is False
+    assert result.data["nothing_was_done"] is True
+    assert result.data["names_you_can_use"] == ["Hall lamp", "Stairs light / Stairs"]
+
+
+async def test_name_inside_a_longer_one_is_not_guessed(hass: HomeAssistant, home):
+    # "Hall" is part of "Hall lamp", but it could mean anything: the AI chooses
+    result = await turn_on(hass, API_ID, name="Bedside lamp in the bedroom", domain=["light"])
+    assert home == []
+    assert "Bedside lamp" in result.data["names_you_can_use"]
+    assert len(result.data["names_you_can_use"]) == len(LAMPS)
 
 
 async def test_room_word_then_device_word(hass: HomeAssistant, home):
@@ -121,10 +132,21 @@ async def test_exact_name_untouched(hass: HomeAssistant, home):
     assert RESULT_KEY not in result.data
 
 
-async def test_unclear_name_gives_home_assistants_error(hass: HomeAssistant, home):
-    with pytest.raises(intent.MatchFailedError):
-        await turn_on(hass, API_ID, name="lamp", domain=["light"])
+async def test_unknown_area_gives_the_areas(hass: HomeAssistant, home):
+    result = await turn_on(hass, API_ID, area="Garage", domain=["light"])
     assert home == []
+    assert sorted(result.data["areas_you_can_use"]) == ["Bedroom", "Hallway", "Living room", "Sovrum"]
+
+
+async def test_unclear_name_gives_the_names(hass: HomeAssistant, home):
+    result = await turn_on(hass, API_ID, name="lamp", domain=["light"])
+    assert home == []
+    assert len(result.data["names_you_can_use"]) == len(LAMPS)
+
+
+async def test_plain_assist_still_raises(hass: HomeAssistant, home):
+    with pytest.raises(intent.MatchFailedError):
+        await turn_on(hass, llm.LLM_API_ASSIST, name="lamp", domain=["light"])
 
 
 async def test_broken_name_check_runs_tool_unchanged(hass: HomeAssistant, home, monkeypatch):
