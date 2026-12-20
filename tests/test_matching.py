@@ -38,9 +38,9 @@ AREAS_SV = [
         ("Living-room lamp", "Living room lamp"),
         ("desk lamps", "Desk lamp"),
         ("kitchen spot", "Kitchen spots"),
-        ("porch", "Porch light"),
-        ("Hallway", "Hallway ceiling"),
-        ("desk lamp light", "Desk lamp"),
+        ("porch", None),
+        ("Hallway", None),
+        ("desk lamp light", None),
         ("ceiling fan", None),
         # a name later in the query is not the device: no "Big lamp" here
         ("small big lamp", None),
@@ -93,17 +93,19 @@ def test_swedish_areas(said, expected):
     assert closest(said, AREAS_SV, "sv") == expected
 
 
-def test_room_name_later_in_the_query_is_not_a_device():
-    # a lamp that doesn't exist, in a room whose name is also a lamp's name,
-    # must stay "not found"
+def test_only_spelling_is_matched():
+    # meaning is the AI's job: these go back to it with the names it can use
     lights = [
         ("light.vardagsrummet", ["Vardagsrummet"]),
         ("light.sovrum", ["Sovrum"]),
-        ("light.hall", ["Hall lampan"]),
+        ("light.stjarna", ["Stjärnan"]),
+        ("light.kok_stjarna", ["Köksstjärna", "Stjärna i köket"]),
     ]
     assert closest("Taklampan i vardagsrummet", lights, "sv") is None
-    assert closest("Sovrumslampan", lights, "sv") == "Sovrum"
-    assert closest("Vardagsrummets lampa", lights, "sv") == "Vardagsrummet"
+    assert closest("Sovrumslampan", lights, "sv") is None
+    assert closest("Stjärnan i köket", lights, "sv") is None
+    assert closest("Köksstjärnan", lights, "sv") == "Köksstjärna"
+    assert closest("Stjärna i köket", lights, "sv") == "Stjärna i köket"
 
 
 def test_unclear_name_is_never_guessed():

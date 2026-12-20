@@ -19,7 +19,6 @@ ENDINGS = {
     "sv": ("arna", "erna", "orna", "na", "en", "et", "n", "t"),
 }
 _MIN_STEM = 3
-_MIN_PARTIAL = 4
 
 Target = tuple[str, Sequence[str]]
 """An entity, area or floor: its id and every name and alias it answers to."""
@@ -66,13 +65,13 @@ def is_exact(query: str, targets: Iterable[Target]) -> bool:
 
 
 def closest(query: str, targets: Sequence[Target], language: str | None) -> str | None:
-    """Return the one name the query most likely means, or None.
+    """Return the one name the query is a spelling of, or None.
 
-    Tries, in order: the same letters without spaces and punctuation, the same
-    word without its ending, then the query inside a name or a name at the
-    start of the query. The first
-    test that points at exactly one target wins; one that points at several
-    gives None, so an unclear name is never guessed.
+    Only spelling, never a guess at meaning: the same letters without spaces,
+    hyphens and case ("Livingroom lamp"), or the same word without an ending
+    of the language ("Sovrummet" -> "Sovrum"). The first test that points at
+    exactly one target wins; one that points at several gives None. Anything
+    else goes back to the AI with the names it can use.
     """
     query_squashed = squash(query)
     if not query_squashed:
@@ -85,19 +84,7 @@ def closest(query: str, targets: Sequence[Target], language: str | None) -> str 
     def same_word(name: str) -> bool:
         return bool(stems(name, language) & query_stems)
 
-    def partial(name: str) -> bool:
-        # The query is part of a name ("porch" -> "Porch light"), or a name
-        # starts the query ("sovrumslampan" -> "Sovrum", "bedroom lamp" ->
-        # "Bedroom"). A name found later in the query is not enough:
-        # "taklampan i vardagsrummet" names a lamp that doesn't exist, not
-        # the lamp called "Vardagsrummet".
-        name_squashed = squash(name)
-        shorter = min(len(name_squashed), len(query_squashed))
-        return shorter >= _MIN_PARTIAL and (
-            query_squashed in name_squashed or query_squashed.startswith(name_squashed)
-        )
-
-    for test in (same_letters, same_word, partial):
+    for test in (same_letters, same_word):
         hits: dict[str, str] = {}
         for target_id, names in targets:
             for name in names:
