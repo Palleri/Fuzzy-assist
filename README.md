@@ -73,8 +73,8 @@ rest), Fuzzy Assist checks the `name`, `area` and `floor` it sent:
 4. **Nothing else is guessed.** When Home Assistant still finds nothing,
    nothing is done and the tool answers the AI with what it can use: the
    devices in the room it named (or all exposed devices), closest name first,
-   each with its room, at most 15; or the rooms or floors when those were
-   wrong; or, for an argument the tool does not take, which one and the
+   each with its room, at most 15; or the rooms (only those with exposed
+   devices) or floors when those were wrong; or, for an argument the tool does not take, which one and the
    values it takes. The AI picks the one the user meant and calls again, or
    says it was not found. Understanding what the user meant is the AI's job;
    Fuzzy Assist has no rules about names, so there is nothing to tune when

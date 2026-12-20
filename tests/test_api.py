@@ -246,3 +246,10 @@ async def test_list_is_short(hass: HomeAssistant, home):
     names = result.data["names_you_can_use"]
     assert len(names) == MAX_NAMES
     assert names[0] == "Bedside lamp (Bedroom)"
+
+
+async def test_area_list_has_only_rooms_with_exposed_devices(hass: HomeAssistant, home):
+    ar.async_get(hass).async_create("Attic")  # a room with nothing in it
+    result = await turn_on(hass, API_ID, area="Garage", domain=["light"])
+    assert "Attic" not in result.data["areas_you_can_use"]
+    assert sorted(result.data["areas_you_can_use"]) == ["Bedroom", "Hallway", "Living room", "Sovrum"]

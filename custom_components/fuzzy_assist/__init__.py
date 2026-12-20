@@ -341,7 +341,13 @@ def not_found(
     if isinstance(floor, str) and floor.strip() and not is_exact(floor, floors := _floor_targets(hass)):
         answer["floors_you_can_use"] = [names[0] for _, names in floors if names]
     elif isinstance(area, str) and area.strip() and not is_exact(area, areas):
-        answer["areas_you_can_use"] = [names[0] for _, names in areas if names]
+        # only rooms that hold something the AI may control; all rooms if none do
+        used = {
+            _entity_area(hass, entity_id)
+            for entity_id, _ in _entity_targets(hass, None, llm_context.assistant)
+        }
+        listed = [t for t in areas if t[0] in used] or areas
+        answer["areas_you_can_use"] = [names[0] for _, names in listed if names]
     else:
         # A wrong domain or device class filtered out the device: list every kind.
         domain = None if _reason(err) in ("DOMAIN", "DEVICE_CLASS") else args.get("domain")
