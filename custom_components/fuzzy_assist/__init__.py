@@ -5,7 +5,9 @@ Before a device control tool runs, a name, area or floor the model sent that
 Home Assistant would not find is replaced when it is only spelled differently
 ("Livingroom lamp" -> "Living room lamp", "Sovrummet" -> "Sovrum"), and an
 argument in the wrong slot is moved to the right one (a domain sent as a
-device class; a room sent as a device name). Nothing else is guessed: when
+device class; a room sent as a device name or as a floor). Several device
+names sent as one, comma-separated, run one by one when every one of them is a
+real name. Nothing else is guessed: when
 Home Assistant still finds nothing, the tool answers with the names the AI
 can use, so the AI picks one and calls again.
 
@@ -36,7 +38,7 @@ from homeassistant.helpers import (
 )
 
 from .const import API_ID, API_NAME, MAX_NAMES, RESULT_KEY
-from .matching import Target, closest, closest_target, is_exact, likeness, normalize
+from .matching import Target, closest, closest_target, is_exact, likeness, normalize, split_names
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -101,6 +103,40 @@ class FuzzyTool(llm.Tool):
         self, hass: HomeAssistant, tool_input: llm.ToolInput, llm_context: llm.LLMContext
     ) -> Any:
         """Fix the names, then run the wrapped tool."""
+        try:
+            parts = several_names(hass, tool_input.tool_args, llm_context, self.parameters)
+        except Exception:
+            _LOGGER.exception("Name split failed; running %s as sent", self.name)
+            parts = None
+        if parts:
+            return await self._call_each(hass, tool_input, llm_context, parts)
+        return await self._call_one(hass, tool_input, llm_context)
+
+    async def _call_each(
+        self,
+        hass: HomeAssistant,
+        tool_input: llm.ToolInput,
+        llm_context: llm.LLMContext,
+        parts: list[tuple[dict[str, Any], dict[str, dict[str, Any]]]],
+    ) -> Any:
+        """Several names sent as one ("Lamp A, Lamp B"): one call per name, one result."""
+        results = []
+        for args, _ in parts:
+            results.append(await self._call_one(hass, _with_args(tool_input, args), llm_context))
+        merged = _merge_results(results)
+        names = [args.get("name", args.get("area")) for args, _ in parts]
+        _LOGGER.info("%s: one call per name %s", self.name, names)
+        data = getattr(merged, "data", merged)
+        if isinstance(data, dict):
+            data[RESULT_KEY] = {
+                "name": {"from": tool_input.tool_args.get("name"), "to": names, "as": "one call per name"}
+            }
+        return merged
+
+    async def _call_one(
+        self, hass: HomeAssistant, tool_input: llm.ToolInput, llm_context: llm.LLMContext
+    ) -> Any:
+        """Fix the names of one call, then run the wrapped tool."""
         args = tool_input.tool_args
         corrections: dict[str, dict[str, Any]] = {}
         try:
@@ -138,6 +174,80 @@ class FuzzyTool(llm.Tool):
             if isinstance(data, dict):
                 data[RESULT_KEY] = corrections
         return result
+
+
+def _with_args(tool_input: llm.ToolInput, args: dict[str, Any]) -> llm.ToolInput:
+    return llm.ToolInput(
+        tool_name=tool_input.tool_name,
+        tool_args=args,
+        id=tool_input.id,
+        external=tool_input.external,
+    )
+
+
+def _merge_results(results: list[Any]) -> Any:
+    """One result from several: every device that was switched, and every failure.
+
+    A part that failed answers with Home Assistant's error and the names to use
+    for it (as one call would), kept under "not_done".
+    """
+    done = [r for r in results if not getattr(r, "error", False)]
+    failed = [r for r in results if getattr(r, "error", False)]
+    if not done:
+        return results[0]
+    merged = done[0]
+    data = getattr(merged, "data", merged)
+    if not isinstance(data, dict) or not isinstance(data.get("data"), dict):
+        return merged
+    for other in done[1:]:
+        other_data = getattr(other, "data", other)
+        inner = other_data.get("data") if isinstance(other_data, dict) else None
+        if isinstance(inner, dict):
+            for key in ("success", "failed"):
+                data["data"].setdefault(key, []).extend(inner.get(key) or [])
+    if failed:
+        data["not_done"] = [getattr(r, "data", r) for r in failed]
+        data["next_step"] = (
+            "The devices in data.success were switched. Nothing was done for not_done: "
+            "if one of its names is what the user meant, call the tool again now with it; "
+            "if none fits, tell the user that part was not found."
+        )
+    return merged
+
+
+def several_names(
+    hass: HomeAssistant,
+    args: dict[str, Any],
+    llm_context: llm.LLMContext,
+    parameters: Any = None,
+) -> list[tuple[dict[str, Any], dict[str, dict[str, Any]]]] | None:
+    """The arguments for one call per name, when the AI sent several names as one.
+
+    "Julgranen, Vardagsrumsstjärnan" in name: split at the commas, but only when
+    the whole is no name Home Assistant knows and every part, after the usual
+    spelling fixes, is a device (or room) that exists. Otherwise None, and the
+    call runs as sent.
+    """
+    name = args.get("name")
+    if not isinstance(name, str):
+        return None
+    parts = split_names(name)
+    if len(parts) < 2:
+        return None
+    if is_exact(name, _entity_targets(hass, None, llm_context.assistant)):
+        return None
+    planned = []
+    areas = _area_targets(hass)
+    for part in parts:
+        fixed, corrections = fix_names(hass, {**args, "name": part}, llm_context, parameters)
+        if "name" in fixed:
+            known = _entity_targets(hass, fixed.get("domain"), llm_context.assistant)
+            if not is_exact(fixed["name"], known):
+                return None
+        elif not is_exact(fixed.get("area") or "", areas):
+            return None
+        planned.append((fixed, corrections))
+    return planned
 
 
 def _error_result(answer: dict[str, Any]) -> Any:
@@ -188,6 +298,10 @@ def fix_names(
             args[to_slot] = new
         corrections[slot] = {"from": old, "to": new, "as": to_slot or slot}
 
+    def drop(slot: str, old: Any, why: str) -> None:
+        del args[slot]
+        corrections[slot] = {"from": old, "to": None, "as": why}
+
     _fix_device_class(hass, args, parameters, change)
 
     entities = None
@@ -222,10 +336,33 @@ def fix_names(
     floor = args.get("floor")
     if isinstance(floor, str) and floor.strip():
         floors = _floor_targets(hass)
-        if not is_exact(floor, floors) and (fixed := closest(floor, floors)):
-            change("floor", floor, fixed)
+        if not is_exact(floor, floors):
+            if fixed := closest(floor, floors):
+                change("floor", floor, fixed)
+            else:
+                # "släck i köket": the model sent a room as the floor
+                areas = areas if areas is not None else _area_targets(hass)
+                floor_area = _target_id(floor, areas)
+                area = args.get("area")
+                if floor_area is None:
+                    pass
+                elif not (isinstance(area, str) and area.strip()):
+                    room = floor if is_exact(floor, areas) else closest(floor, areas)
+                    change("floor", floor, room, to_slot="area")
+                elif _target_id(area, areas) == floor_area:
+                    drop("floor", floor, "the same room as area")
 
     return args, corrections
+
+
+def _target_id(value: str, targets: list[Target]) -> str | None:
+    """The id of the one target with this name, exactly or only spelled differently."""
+    wanted = normalize(value)
+    for target_id, names in targets:
+        if target_id == value or any(normalize(n) == wanted for n in names):
+            return target_id
+    found = closest_target(value, targets)
+    return found[0] if found else None
 
 
 def _fix_device_class(hass: HomeAssistant, args: dict[str, Any], parameters: Any, change) -> None:

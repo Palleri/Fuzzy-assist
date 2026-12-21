@@ -253,3 +253,103 @@ async def test_area_list_has_only_rooms_with_exposed_devices(hass: HomeAssistant
     result = await turn_on(hass, API_ID, area="Garage", domain=["light"])
     assert "Attic" not in result.data["areas_you_can_use"]
     assert sorted(result.data["areas_you_can_use"]) == ["Bedroom", "Hallway", "Living room", "Sovrum"]
+
+
+async def turn_off(hass: HomeAssistant, api_id: str, language: str = "en", **args):
+    api = await llm.async_get_api(hass, api_id, context(language))
+    return await api.async_call_tool(llm.ToolInput("intent__HassTurnOff", args))
+
+
+async def test_room_sent_as_floor(hass: HomeAssistant, home):
+    # 2026-12-21 10:33, "släck i köket och hallen": the room came as the floor too
+    with pytest.raises(intent.MatchFailedError):
+        await turn_on(hass, llm.LLM_API_ASSIST, name="Hall lamp", area="Hallway", floor="Hallway", domain=["light"])
+    assert home == []
+
+    result = await turn_on(
+        hass, API_ID, name="Hall lamp", area="Hallway", floor="Hallway", device_class=["light"], domain=["light"]
+    )
+    assert turned_on(home) == ["light.hall"]
+    assert result.data[RESULT_KEY]["floor"] == {"from": "Hallway", "to": None, "as": "the same room as area"}
+
+
+async def test_room_sent_as_floor_alone(hass: HomeAssistant, home):
+    result = await turn_on(hass, API_ID, floor="Hallway", domain=["light"])
+    assert turned_on(home) == ["light.hall", "light.stairs"]
+    assert result.data[RESULT_KEY]["floor"] == {"from": "Hallway", "to": "Hallway", "as": "area"}
+
+
+async def test_room_sent_as_floor_with_an_ending(hass: HomeAssistant, home):
+    await turn_on(hass, API_ID, "sv", floor="Sovrummet", domain=["light"])
+    assert turned_on(home) == ["light.sovrum"]
+
+
+async def test_floor_naming_another_room_than_area_is_kept(hass: HomeAssistant, home):
+    # two different rooms: no way to tell which one was meant, so nothing is changed
+    result = await turn_on(hass, API_ID, area="Hallway", floor="Bedroom", domain=["light"])
+    assert home == []
+    assert result.error is True
+    assert "floors_you_can_use" in result.data
+
+
+async def test_real_floor_untouched(hass: HomeAssistant, home):
+    from homeassistant.helpers import floor_registry as fr
+
+    floor = fr.async_get(hass).async_create("Upstairs")
+    ar.async_get(hass).async_update(ar.async_get(hass).async_get_area_by_name("Bedroom").id, floor_id=floor.floor_id)
+    result = await turn_on(hass, API_ID, floor="Upstairs", domain=["light"])
+    assert turned_on(home) == ["light.bedroom"]
+    assert RESULT_KEY not in result.data
+
+
+async def test_several_names_in_one(hass: HomeAssistant, home):
+    # 2026-12-21 10:33, "tänd julgranen och stjärnan i fönstret" sent as one name
+    with pytest.raises(intent.MatchFailedError):
+        await turn_on(hass, llm.LLM_API_ASSIST, name="Hall lamp, Stairs", domain=["light"])
+    assert home == []
+
+    result = await turn_on(hass, API_ID, name="Hall lamp, Stairs", domain=["light"])
+    assert turned_on(home) == ["light.hall", "light.stairs"]
+    assert sorted(t["id"] for t in result.data["data"]["success"]) == ["light.hall", "light.stairs"]
+    assert result.data[RESULT_KEY]["name"] == {
+        "from": "Hall lamp, Stairs",
+        "to": ["Hall lamp", "Stairs"],
+        "as": "one call per name",
+    }
+
+
+async def test_several_names_with_spelling(hass: HomeAssistant, home):
+    await turn_on(hass, API_ID, name="Livingroom lamp,Bedside lamps", domain=["light"])
+    assert turned_on(home) == ["light.bedroom", "light.living_room"]
+
+
+async def test_several_names_one_unknown_does_nothing(hass: HomeAssistant, home):
+    # one part is no real name: nothing is split or guessed, the AI gets the names
+    result = await turn_on(hass, API_ID, name="Hall lamp, Ceiling lamp", domain=["light"])
+    assert home == []
+    assert result.error is True
+    assert result.data["names_you_can_use"]
+
+
+async def test_comma_in_a_real_name_is_kept(hass: HomeAssistant, home):
+    entities = er.async_get(hass)
+    entry = entities.async_get_or_create("light", "test", "comma")
+    entities.async_update_entity(entry.entity_id, name="Lamp, big", aliases=[er.COMPUTED_NAME])
+    hass.states.async_set(entry.entity_id, "off", {"friendly_name": "Lamp, big"})
+    async_expose_entity(hass, "conversation", entry.entity_id, True)
+    result = await turn_on(hass, API_ID, name="Lamp, big", domain=["light"])
+    assert turned_on(home) == [entry.entity_id]
+    assert RESULT_KEY not in result.data
+
+
+async def test_several_names_turn_off(hass: HomeAssistant, home):
+    off_calls = []
+
+    async def record(call):
+        off_calls.append(call)
+
+    hass.services.async_register("light", "turn_off", record)
+    for entity_id in ("light.hall", "light.stairs"):
+        hass.states.async_set(entity_id, "on", {"friendly_name": LAMPS[entity_id][0]})
+    await turn_off(hass, API_ID, name="Hall lamp, Stairs light", domain=["light"])
+    assert sorted(e for c in off_calls for e in c.data["entity_id"]) == ["light.hall", "light.stairs"]

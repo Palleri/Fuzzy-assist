@@ -66,11 +66,19 @@ rest), Fuzzy Assist checks the `name`, `area` and `floor` it sent:
 3. An argument in the **wrong place** is moved to the right one:
    - a room sent as a device name ("turn on the bedroom") is used as the
      room, and the other way round;
+   - a room sent as a floor (`floor: Kitchen` when the home has no such
+     floor but has that room) is used as the room, or dropped when the AI
+     also sent that same room as the area;
    - a kind of device sent as a device class (`device_class: light`) is used
      as the domain, where it belongs;
    - a device's name sent with another domain (`Candle`, `light`, when the
      candle is a switch) gets the device's own domain.
-4. **Nothing else is guessed.** When Home Assistant still finds nothing,
+4. **Several names sent as one** (`Hall lamp, Stairs`) run as one call per
+   name, and the AI gets one answer with every device. Only when the whole
+   is no name Home Assistant knows and every part, after the spelling fixes
+   above, is a real device or room; otherwise the call runs as sent. Split
+   at commas only, so it holds in every language.
+5. **Nothing else is guessed.** When Home Assistant still finds nothing,
    nothing is done and the tool answers the AI with what it can use: the
    devices in the room it named (or all exposed devices), closest name first,
    each with its room, at most 15; or the rooms (only those with exposed
@@ -81,7 +89,8 @@ rest), Fuzzy Assist checks the `name`, `area` and `floor` it sent:
    you add devices.
 
 When something was corrected, the tool result says so (`names_corrected`,
-with `from`, `to` and `as`), so you can see it in the conversation's debug
+with `from`, `to` and `as`; `to` is a list for one call per name, `None` for
+a dropped floor), so you can see it in the conversation's debug
 view. After a miss, the result has `names_you_can_use` (or
 `areas_you_can_use`, `floors_you_can_use`, `arguments_to_fix`). Scripts, live
 context and every other tool are passed through untouched.
