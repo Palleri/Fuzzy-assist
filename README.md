@@ -78,7 +78,16 @@ rest), Fuzzy Assist checks the `name`, `area` and `floor` it sent:
    is no name Home Assistant knows and every part, after the spelling fixes
    above, is a real device or room; otherwise the call runs as sent. Split
    at commas only, so it holds in every language.
-5. **Nothing else is guessed.** When Home Assistant still finds nothing,
+5. **The whole home only when asked.** A turn on, turn off or brightness
+   call with no name, room or floor switches every device of that kind in
+   the home. It runs only when the user's sentence asks for the whole home
+   (`allt`, `alla`, `allting`, `hela`, `överallt`; `all`, `everything`,
+   `every`, `everywhere`, `whole`). Otherwise nothing is done, and the AI
+   gets the rooms it can use and is told to use the device named earlier in
+   the conversation ("släck den") or ask which one. Only Swedish and English
+   have these words; in other languages, or when the sentence can't be read,
+   the call runs as sent.
+6. **Nothing else is guessed.** When Home Assistant still finds nothing,
    nothing is done and the tool answers the AI with what it can use: the
    devices in the room it named (or all exposed devices), closest name first,
    each with its room, at most 15; or the rooms (only those with exposed
@@ -92,12 +101,13 @@ When something was corrected, the tool result says so (`names_corrected`,
 with `from`, `to` and `as`; `to` is a list for one call per name, `None` for
 a dropped floor), so you can see it in the conversation's debug
 view. After a miss, the result has `names_you_can_use` (or
-`areas_you_can_use`, `floors_you_can_use`, `arguments_to_fix`). Scripts, live
+`areas_you_can_use`, `floors_you_can_use`, `arguments_to_fix`); after a whole-home call the user did not ask for, `error: WholeHomeNotAsked` with `areas_you_can_use`. Scripts, live
 context and every other tool are passed through untouched.
 
 ### Languages
 
-Every rule works the same in every language: there are no word lists. Two
+Every name rule works the same in every language: there are no word lists
+for names. The one word list is the whole-home check above. Two
 names are the same word when they start the same and only the end differs a
 little: one of them ends at most one letter later, the other at most four
 letters, never longer than the part they share, and never with a digit.

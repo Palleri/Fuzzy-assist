@@ -353,3 +353,56 @@ async def test_several_names_turn_off(hass: HomeAssistant, home):
         hass.states.async_set(entity_id, "on", {"friendly_name": LAMPS[entity_id][0]})
     await turn_off(hass, API_ID, name="Hall lamp, Stairs light", domain=["light"])
     assert sorted(e for c in off_calls for e in c.data["entity_id"]) == ["light.hall", "light.stairs"]
+
+
+def said(text: str):
+    """Run a tool call as if the user had said text in this turn."""
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    from homeassistant.components.conversation.chat_log import UserContent, current_chat_log
+
+    @contextmanager
+    def turn():
+        token = current_chat_log.set(SimpleNamespace(content=[UserContent(content=text)]))
+        try:
+            yield
+        finally:
+            current_chat_log.reset(token)
+
+    return turn()
+
+
+@pytest.mark.parametrize("sentence", ["Släkten.", "Tänd den", "Tänd lamporna", "Tänd i källaren"])
+async def test_whole_home_not_asked_for(hass: HomeAssistant, home, sentence):
+    # "Släck den" misheard as "Släkten": the AI sent only a domain, which switches every light in the home.
+    with said(sentence):
+        result = await turn_on(hass, API_ID, "sv", domain=["light"])
+    assert home == []
+    assert result.error is True
+    assert result.data["error"] == "WholeHomeNotAsked"
+    assert result.data["user_said"] == sentence
+    assert set(result.data["areas_you_can_use"]) == {"Living room", "Hallway", "Bedroom", "Sovrum"}
+
+
+@pytest.mark.parametrize("sentence", ["Tänd allt", "Tänd alla lampor", "Tänd i hela huset", "Tänd överallt"])
+async def test_whole_home_asked_for(hass: HomeAssistant, home, sentence):
+    with said(sentence):
+        await turn_on(hass, API_ID, "sv", domain=["light"])
+    assert len(turned_on(home)) == len(LAMPS)
+
+
+async def test_whole_home_check_only_without_a_target(hass: HomeAssistant, home):
+    with said("Tänd i sovrummet"):
+        await turn_on(hass, API_ID, "sv", area="Sovrum", domain=["light"])
+    assert turned_on(home) == ["light.sovrum"]
+
+
+async def test_whole_home_runs_as_sent_when_unknown(hass: HomeAssistant, home):
+    # No chat log (the sentence can't be read), or a language without words: runs as plain Assist would.
+    await turn_on(hass, API_ID, "sv", domain=["light"])
+    assert len(turned_on(home)) == len(LAMPS)
+    home.clear()
+    with said("Mach das Licht an"):
+        await turn_on(hass, API_ID, "de", domain=["light"])
+    assert len(turned_on(home)) == len(LAMPS)

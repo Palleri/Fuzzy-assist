@@ -7,7 +7,9 @@ Home Assistant would not find is replaced when it is only spelled differently
 argument in the wrong slot is moved to the right one (a domain sent as a
 device class; a room sent as a device name or as a floor). Several device
 names sent as one, comma-separated, run one by one when every one of them is a
-real name. Nothing else is guessed: when
+real name. A call that would switch every device of a kind in the whole
+home runs only when the user's sentence asks for the whole home ("släck
+allt"). Nothing else is guessed: when
 Home Assistant still finds nothing, the tool answers with the names the AI
 can use, so the AI picks one and calls again.
 
@@ -18,6 +20,7 @@ runs with the model's own arguments, exactly as with plain Assist.
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 try:
@@ -37,7 +40,7 @@ from homeassistant.helpers import (
     llm,
 )
 
-from .const import API_ID, API_NAME, MAX_NAMES, RESULT_KEY
+from .const import API_ID, API_NAME, MAX_NAMES, RESULT_KEY, WHOLE_HOME_TOOLS, WHOLE_HOME_WORDS
 from .matching import Target, closest, closest_target, is_exact, likeness, normalize, split_names
 
 _LOGGER = logging.getLogger(__name__)
@@ -145,6 +148,15 @@ class FuzzyTool(llm.Tool):
             _LOGGER.exception("Name check failed; running %s unchanged", self.name)
 
         try:
+            refused = whole_home_not_asked(hass, self.tool, args, llm_context)
+        except Exception:
+            _LOGGER.exception("Whole-home check failed; running %s as sent", self.name)
+            refused = None
+        if refused:
+            _LOGGER.info("%s: whole home not asked for (%r); nothing done", self.name, refused["user_said"])
+            return _error_result(refused)
+
+        try:
             result = await self.tool.async_call(
                 hass,
                 llm.ToolInput(
@@ -248,6 +260,59 @@ def several_names(
             return None
         planned.append((fixed, corrections))
     return planned
+
+
+def _user_sentence() -> str | None:
+    """What the user said in this turn, from the conversation's chat log; None when it can't be read."""
+    try:
+        from homeassistant.components.conversation.chat_log import current_chat_log
+    except ImportError:
+        return None
+    chat_log = current_chat_log.get()
+    if chat_log is None:
+        return None
+    for content in reversed(chat_log.content):
+        if getattr(content, "role", None) == "user":
+            text = getattr(content, "content", None)
+            return text if isinstance(text, str) else None
+    return None
+
+
+def whole_home_not_asked(
+    hass: HomeAssistant, tool: llm.Tool, args: dict[str, Any], llm_context: llm.LLMContext
+) -> dict[str, Any] | None:
+    """The answer for a whole-home switch the user did not ask for; None when the call may run.
+
+    "Släck den" misheard as "Släkten" was sent as HassTurnOff with only a
+    domain: every light in the home went off. Such a call runs only when the
+    user's sentence holds a word for the whole home ("allt", "alla", "hela").
+    When the sentence or the language's words are unknown, it runs as sent.
+    """
+    intent_type = getattr(tool, "intent_type", None) or tool.name
+    if intent_type not in WHOLE_HOME_TOOLS:
+        return None
+    if any(isinstance(args.get(slot), str) and args[slot].strip() for slot in ("name", "area", "floor")):
+        return None
+    language = (llm_context.language or hass.config.language or "").split("-")[0].lower()
+    words = WHOLE_HOME_WORDS.get(language)
+    said = _user_sentence()
+    if not words or said is None:
+        return None
+    if set(re.findall(r"\w+", said.casefold())) & set(words):
+        return None
+    used = {_entity_area(hass, entity_id) for entity_id, _ in _entity_targets(hass, args.get("domain"), llm_context.assistant)}
+    return {
+        "success": False,
+        "error": "WholeHomeNotAsked",
+        "error_text": "This would switch every such device in the whole home, and the user did not ask for that.",
+        "nothing_was_done": True,
+        "user_said": said,
+        "areas_you_can_use": [names[0] for area_id, names in _area_targets(hass) if area_id in used and names],
+        "next_step": (
+            "Nothing was done. If the user meant a device or room named earlier in the conversation, "
+            "call the tool again now with its name or area. Otherwise ask the user which device or room."
+        ),
+    }
 
 
 def _error_result(answer: dict[str, Any]) -> Any:
