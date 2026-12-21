@@ -164,3 +164,11 @@ def test_letters_match_however_they_are_encoded():
 def test_likeness_orders_closest_first():
     assert likeness("Taklampan", ["Taklampa"]) > likeness("Taklampan", ["Julgran"])
     assert likeness("x", []) == 0.0
+
+
+def test_split_names_at_commas_only():
+    from custom_components.fuzzy_assist.matching import split_names
+
+    assert split_names("Julgranen, Vardagsrumsstjärnan") == ["Julgranen", "Vardagsrumsstjärnan"]
+    assert split_names("Lamp A,Lamp B, ") == ["Lamp A", "Lamp B"]
+    assert split_names("Julgranen och stjärnan") == ["Julgranen och stjärnan"]

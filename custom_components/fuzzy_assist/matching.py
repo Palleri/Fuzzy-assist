@@ -111,6 +111,11 @@ def closest(query: str, targets: Sequence[Target]) -> str | None:
     return found[1] if found else None
 
 
+def split_names(text: str) -> list[str]:
+    """The names in "Lamp A, Lamp B": split at commas only (no words, so every language)."""
+    return [part.strip() for part in text.split(",") if part.strip()]
+
+
 def likeness(query: str, names: Iterable[str]) -> float:
     """How close the query is to the nearest of the names, 0 to 1.
 
